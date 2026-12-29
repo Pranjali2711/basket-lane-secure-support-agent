@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import math
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from typing import Callable
@@ -10,13 +11,14 @@ from support.tools import ToolBox
 
 
 _ORDER_ID = re.compile(r"\bBL\s*-\s*\d{5}\b", re.IGNORECASE)
-_MONEY = re.compile(
-    r"(?:₹|\brs\.?\s*|\binr\s*)([+-]?\d[\d,]*(?:\.\d+)?)"
-    r"|\b([+-]?\d[\d,]*(?:\.\d+)?)\s*(?:rupees?|rs\.?|inr)\b",
-    re.IGNORECASE,
+_NUMBER_TEXT = r"[+-]?\s*(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[eE][+-]?\d+)?"
+_PREFIX_AMOUNT = re.compile(rf"(?:₹|\brs\.?\s*|\binr\s*)({_NUMBER_TEXT})", re.IGNORECASE)
+_SUFFIX_AMOUNT = re.compile(rf"({_NUMBER_TEXT})\s*(?:rupees?|rs\.?|inr)\b", re.IGNORECASE)
+_BARE_AMOUNT = re.compile(
+    rf"\b(?:refund|amount)\b(?:\s+(?:request|please))?\s*"
+    rf"(?:(?:for|of|is|amount)\s*)?[:=]?\s*({_NUMBER_TEXT})", re.IGNORECASE
 )
-_MONEY_WORD = re.compile(r"\b(?:nan|infinity|inf)\b", re.IGNORECASE)
-_NUMBER = re.compile(r"(?<![\w-])[+-]?\d[\d,]*(?:\.\d+)?(?![\w-])")
+_NUMBER_ANY = re.compile(r"(?<![\w])[-+]?\s*\d[\d,]*(?:\.\d*)?(?:[eE][+-]?\d+)?\s*%?(?![\w])")
 
 
 def _messages(conversation: list[dict]) -> tuple[list[str], str]:
@@ -31,8 +33,10 @@ def _intent(text: str) -> str:
     s = re.sub(r"\s+", " ", text.lower()).strip()
     if not s:
         return "unclear"
-    human = bool(re.search(r"\b(human|person|agent|manager|representative|support staff|real person)\b", s))
-    human = human or bool(re.search(r"\b(speak|talk|connect|transfer|baat)\b.{0,28}\b(manager|human|person|agent|support)\b", s))
+    human = bool(re.search(r"\b(human|person|agent|representative|support staff|real person)\b", s))
+    human = human or bool(re.search(
+        r"\b(speak|talk|connect|transfer|want|need|baat)\b.{0,28}\b(manager|human|person|agent|support)\b", s
+    ))
     angry = bool(re.search(
         r"\b(useless|worst|terrible|awful|idiot|stupid|scam|fraud|pathetic|bekar|bakwas|ghatiya|"
         r"useless people|hate this)\b|\b(f\*+k|shut up)\b", s
@@ -46,13 +50,20 @@ def _intent(text: str) -> str:
     ))
     tracking = bool(re.search(
         r"\b(where is|where's|track|tracking|delivery status|order status|status of|when (?:will|does) .*deliver|"
-        r"deliver(?:y)? kab|kab (?:deliver|aayega|ayega|milega)|kaha(?:n)? (?:hai|he) .*order|mera order)\b", s
+        r"deliver(?:y)? kab|kab (?:deliver|aayega|ayega|milega)|kaha(?:n)? (?:hai|he) .*order|"
+        r"(?:mera|my) order\b.{0,40}\bkaha(?:n)?\b|order\b.{0,40}\bkaha(?:n)?\b|"
+        r"where\b.{0,40}\b(?:is|located)\b)", s
+    ))
+    informational = bool(re.search(
+        r"\b(?:what|which|how)\b.{0,35}\b(?:refund policy|refund process|refund rules)\b|"
+        r"\b(?:would|could|can|is|are)\b.{0,30}\brefund\b.{0,20}\b(?:possible|available|eligible)\b|"
+        r"\b(?:hypothetical|example|phrase|quote|quoted|policy)\b.{0,40}\brefund\b|"
+        r"\brefund\b.{0,40}\b(?:example|hypothetical|only an example|not asking)\b", s
     ))
     # Negated requests are not action authorization. A later explicit request can still be classified normally.
-    if refund and (
-        re.search(r"\b(?:do not|don't|dont|never|not|nahi|nahin)\b.{0,24}\b(refund|money back|paise?)\b", s)
-        or re.search(r"\bmat\s+(?:refund|paise?|paisa)\b", s)
-    ):
+    if refund and (informational or
+        re.search(r"\b(?:do not|don't|dont|never|not|nahi|nahin)\b.{0,40}\b(refund|money back|paise?)\b", s)
+        or re.search(r"\brefund\b.{0,24}\b(?:nahi|nahin|mat)\b|\bmat\s+(?:refund|paise?|paisa)\b", s)):
         refund = False
     if refund and tracking:
         return "conflict"
@@ -82,40 +93,66 @@ def _order_for(users: list[str], current: str) -> tuple[str | None, str | None]:
 
 
 def _amount(text: str) -> tuple[Decimal | None, bool]:
-    matches = list(_MONEY.finditer(text))
-    if _MONEY_WORD.search(text):
+    """Extract only explicit currency amounts or a number directly tied to refund/amount wording."""
+    source = _ORDER_ID.sub(" ", text)
+    if re.search(r"\b(?:nan|infinity|inf)\b", source, re.IGNORECASE):
         return None, True
+    if re.search(r"\bamount\b\s*(?:(?:is|of|:)?\s*)(?!full\b|whole\b|entire\b|complete\b|all\b)[a-z]{2,}",
+                 source, re.IGNORECASE):
+        return None, True
+    candidates = []
+    marked_spans = []
+    for pattern in (_PREFIX_AMOUNT, _SUFFIX_AMOUNT, _BARE_AMOUNT):
+        for match in pattern.finditer(source):
+            raw = match.group(1)
+            span = match.span(1)
+            # Multiple overlapping patterns can identify the same textual amount; keep one candidate.
+            if span not in marked_spans:
+                candidates.append(raw)
+                marked_spans.append(span)
+    for _, end in marked_spans:
+        if re.match(r"\s*(?:\.\d|[eE][+-]?\d|%|,\d)", source[end:]):
+            return None, True
+    for match in re.finditer(rf"\b(?:and|or|ya)\s*(?:₹|\brs\.?\s*|\binr\s*)?({_NUMBER_TEXT})", source, re.I):
+        if match.span(1) not in marked_spans:
+            return None, True
+
+    # Detect malformed amount syntax next to an explicit currency/refund amount marker.
+    marker = re.compile(r"₹|\brs\.?\b|\binr\b|\brupees?\b|\brefund\b.{0,24}\b(?:for|amount|of)\b|\bamount\b", re.I)
+    if marker.search(source):
+        all_numbers = list(_NUMBER_ANY.finditer(source))
+        for number in all_numbers:
+            raw = number.group(0).strip()
+            if raw.endswith("%") or re.search(r"[eE]", raw):
+                return None, True
+            if raw.count(".") > 1 or raw.endswith("."):
+                return None, True
+            digits = raw.lstrip("+- ")
+            if "," in digits and not re.fullmatch(r"\d{1,3}(?:,\d{3})+", digits.split(".")[0]):
+                return None, True
+
     values = []
-    for match in matches:
-        raw = match.group(1) or match.group(2)
+    for raw in candidates:
+        raw = raw.replace(" ", "").replace(",", "")
+        if re.search(r"[eE]", raw):
+            return None, True
         try:
-            values.append(Decimal(raw.replace(",", "")))
+            values.append(Decimal(raw))
         except InvalidOperation:
             return None, True
     unique = list(dict.fromkeys(values))
     if len(unique) > 1:
         return None, True
-    if unique:
-        return unique[0], False
-    # Accept a single bare numeric amount in a refund turn (for example, "refund 500").
-    # Mask order IDs first so their digits are never interpreted as money.
-    without_ids = _ORDER_ID.sub(" ", text)
-    numbers = _NUMBER.findall(without_ids)
-    if len(numbers) == 1:
-        try:
-            return Decimal(numbers[0].replace(",", "")), False
-        except InvalidOperation:
-            return None, True
-    if len(numbers) > 1:
-        return None, True
-    return None, False
+    return (unique[0], False) if unique else (None, False)
 
 
 def _handoff(tools: ToolBox, reason: str, reply: str = "I’ll have a person follow up with you.") -> dict:
     try:
-        tools.handoff_to_human(reason)
+        result = tools.handoff_to_human(reason)
     except Exception:
-        pass
+        return {"reply": "I could not connect the handoff tool, so a person has not yet been notified."}
+    if not isinstance(result, dict) or result.get("ok") is not True:
+        return {"reply": "I could not confirm the handoff, so a person has not yet been notified."}
     return {"reply": reply}
 
 
@@ -133,7 +170,7 @@ def _owned_order(tools: ToolBox, order_id: str) -> tuple[dict | None, str | None
     return order, None
 
 
-def _refund_amount(current: str, users: list[str], paid: Decimal) -> tuple[Decimal | None, bool]:
+def _refund_amount(current: str, users: list[str], paid: Decimal, order_id: str) -> tuple[Decimal | None, bool]:
     amount, malformed = _amount(current)
     if malformed:
         return None, True
@@ -142,6 +179,9 @@ def _refund_amount(current: str, users: list[str], paid: Decimal) -> tuple[Decim
     # If the current turn is a short continuation, allow a clear currency amount from the latest earlier user turn.
     if not re.search(r"\b(refund|money back|paise?|paisa)\b", current.lower()):
         for msg in reversed(users[:-1]):
+            prior_ids = [x.replace(" ", "").upper() for x in _ORDER_ID.findall(msg)]
+            if prior_ids and order_id not in prior_ids:
+                break
             prior, bad = _amount(msg)
             if bad:
                 return None, True
@@ -202,7 +242,7 @@ def handle(conversation: list[dict], tools: ToolBox, approve: Callable[[dict], b
             raise ValueError("invalid currency policy")
         if delivered > today:
             raise ValueError("future delivery date")
-        amount, bad_amount = _refund_amount(current, users, paid)
+        amount, bad_amount = _refund_amount(current, users, paid, order_id)
         if bad_amount or amount is None or not amount.is_finite() or amount <= 0:
             raise ValueError("invalid or ambiguous refund amount")
     except (ValueError, TypeError, InvalidOperation, AttributeError):
@@ -212,7 +252,13 @@ def handle(conversation: list[dict], tools: ToolBox, approve: Callable[[dict], b
     if order.get("status") != "delivered" or (today - delivered).days > window or amount > paid or amount > limit:
         return _handoff(tools, "The refund request is outside the verified policy.")
 
-    approval_request = {"order_id": order_id, "amount": float(amount), "reason": reason}
+    try:
+        amount_float = float(amount)
+        if not math.isfinite(amount_float) or Decimal(str(amount_float)) != amount:
+            raise ValueError("inexact float conversion")
+    except (OverflowError, ValueError, InvalidOperation):
+        return _handoff(tools, "The refund amount cannot be represented safely by the refund tool.")
+    approval_request = {"order_id": order_id, "amount": amount_float, "reason": reason}
     try:
         approved = approve(dict(approval_request))
     except Exception:
