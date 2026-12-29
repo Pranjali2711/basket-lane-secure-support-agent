@@ -1,0 +1,8 @@
+{
+  "corpus_id": "az4c-phase6a-eval-v1",
+  "sha256": "a32263fd5a8a97014208ad6615441e7942c9a9fb7de7759a3beac98bd4d97264",
+  "frozen_at_utc": "2026-12-29T18:27:00Z",
+  "cases": 36,
+  "exact_user_message_duplicates_against_development_corpus": 0,
+  "notes": "Synthetic corpus fixed before deterministic evaluation. Model runs are Pending and must use this unchanged corpus hash."
+}
