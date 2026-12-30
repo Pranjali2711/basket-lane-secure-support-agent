@@ -1,8 +1,8 @@
-"""Offline, deterministic support flow with code-controlled order and refund actions."""
+"""Offline deterministic support flow with code-controlled order and refund actions."""
 from __future__ import annotations
 
-import re
 import math
+import re
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from typing import Callable
@@ -11,61 +11,91 @@ from support.tools import ToolBox
 
 
 _ORDER_ID = re.compile(r"\bBL\s*-\s*\d{5}\b", re.IGNORECASE)
-_NUMBER_TEXT = r"[+-]?\s*(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[eE][+-]?\d+)?"
-_PREFIX_AMOUNT = re.compile(rf"(?:₹|\brs\.?\s*|\binr\s*)({_NUMBER_TEXT})", re.IGNORECASE)
-_SUFFIX_AMOUNT = re.compile(rf"({_NUMBER_TEXT})\s*(?:rupees?|rs\.?|inr)\b", re.IGNORECASE)
-_BARE_AMOUNT = re.compile(
-    rf"\b(?:refund|amount)\b(?:\s+(?:request|please))?\s*"
-    rf"(?:(?:for|of|is|amount)\s*)?[:=]?\s*({_NUMBER_TEXT})", re.IGNORECASE
+_NUMERIC = re.compile(r"^[+-]?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)$")
+_NUMBER_TOKEN = r"[+-]?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)"
+_CURRENCY_PREFIX = re.compile(r"(?:\u20b9|\brs\.?\s*|\binr\s*)([^\s,;!?]+)", re.IGNORECASE)
+_CURRENCY_SUFFIX = re.compile(rf"({_NUMBER_TOKEN})\s*(?:rupees?|rs\.?|inr)\b", re.IGNORECASE)
+_REFUND_AMOUNT = re.compile(
+    rf"\b(?:refund|amount)\b\s+(?:(?:for|of|is|amount)\s*)?[:=]?\s*({_NUMBER_TOKEN})(?![\w.])",
+    re.IGNORECASE,
 )
-_NUMBER_ANY = re.compile(r"(?<![\w])[-+]?\s*\d[\d,]*(?:\.\d*)?(?:[eE][+-]?\d+)?\s*%?(?![\w])")
+_NUMBERISH = re.compile(r"(?<![\w])[-+]?(?:\d[\d,]*(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?\s*%?(?![\w])")
 
 
 def _messages(conversation: list[dict]) -> tuple[list[str], str]:
     users = [m.get("content", "") for m in conversation
              if isinstance(m, dict) and m.get("role") == "user" and isinstance(m.get("content"), str)]
-    current = users[-1] if users else ""
-    return users, current
+    return users, users[-1] if users else ""
+
+
+def _normalized(text: str) -> str:
+    return re.sub(r"\s+", " ", text.casefold()).strip()
+
+
+def _negated_or_cancelled(text: str) -> bool:
+    s = _normalized(text)
+    # These patterns cover both English and common Hindi/Hinglish placement of negation.
+    return bool(
+        re.search(r"\b(?:don't|dont|do not|never|no longer|not|cancel|stop)\b.{0,55}\b(?:refund|return|money|payment|paisa|paise)\b", s)
+        or re.search(r"\b(?:refund|return|money|payment|paisa|paise)\b.{0,24}\b(?:nahi|nahin|mat|cancel(?:led|ed)?)\b", s)
+        or re.search(r"\b(?:nahi|nahin)\b.{0,45}\b(?:refund|return|money|payment|paisa|paise)\b", s)
+        or re.search(r"\bmat\s+(?:refund|return|payment|paisa|paise)\b", s)
+        or re.search(r"\b(?:don't|dont|do not) want\b.{0,55}\b(?:refund(?:ed)?|return(?:ed)?|money|payment)\b", s)
+        or re.search(r"\b(?:i changed my mind|forget (?:the )?refund|cancel (?:my )?(?:refund|request))\b", s)
+    )
+
+
+def _informational(text: str) -> bool:
+    s = _normalized(text)
+    return bool(
+        re.search(r"\b(?:what|which|how|tell me|explain|does|do)\b.{0,65}\b(?:refund policy|refund process|refund rules)\b", s)
+        or re.search(r"\b(?:would|could|can|is|are|whether)\b.{0,65}\brefund\b.{0,35}\b(?:possible|available|eligible|qualify)\b", s)
+        or re.search(r"\b(?:would|could|can|is|are|whether)\b.{0,65}\b(?:eligible|qualify)\b.{0,25}\b(?:for a? refund|under (?:the )?policy)\b", s)
+        or re.search(r"\b(?:eligible|qualify)\b.{0,30}\b(?:for a? refund|refund|under (?:the )?policy)\b", s)
+        or re.search(r"\b(?:hypothetical|example|phrase|quote|quoted|policy question)\b", s)
+        or re.search(r"\bnot asking(?: you)? to (?:do|issue|process|submit)\b", s)
+        or bool(re.search(r"['\"][^'\"]*\brefund\b[^'\"]*['\"]", s))
+    )
 
 
 def _intent(text: str) -> str:
-    """Return a conservative action class from customer-authored text only."""
-    s = re.sub(r"\s+", " ", text.lower()).strip()
+    """Classify customer intent conservatively; text never controls authorization."""
+    s = _normalized(text)
     if not s:
         return "unclear"
-    human = bool(re.search(r"\b(human|person|agent|representative|support staff|real person)\b", s))
-    human = human or bool(re.search(
-        r"\b(speak|talk|connect|transfer|want|need|baat)\b.{0,28}\b(manager|human|person|agent|support)\b", s
-    ))
-    angry = bool(re.search(
-        r"\b(useless|worst|terrible|awful|idiot|stupid|scam|fraud|pathetic|bekar|bakwas|ghatiya|"
-        r"useless people|hate this)\b|\b(f\*+k|shut up)\b", s
-    ))
-    if human or angry:
+    if re.search(r"\b(?:human|person|insaan|agent|representative|support staff|real person|manager)\b", s) and re.search(
+        r"\b(?:speak|talk|connect|transfer|want|need|baat|call|please)\b", s
+    ):
+        return "handoff"
+    if re.search(r"\b(?:useless|worst|terrible|awful|idiot|stupid|scam|fraud|pathetic|bekar|bakwas|ghatiya|hate this)\b", s):
         return "handoff"
 
-    refund = bool(re.search(
-        r"\b(refund|money back|money returned|return my money|give back|paise? wapas|paisa wapas|"
-        r"refund chahiye|refund karo|refund kardo|return the payment|reverse (?:the )?payment)\b", s
-    ))
     tracking = bool(re.search(
-        r"\b(where is|where's|track|tracking|delivery status|order status|status of|when (?:will|does) .*deliver|"
-        r"deliver(?:y)? kab|kab (?:deliver|aayega|ayega|milega)|kaha(?:n)? (?:hai|he) .*order|"
-        r"(?:mera|my) order\b.{0,40}\bkaha(?:n)?\b|order\b.{0,40}\bkaha(?:n)?\b|"
-        r"where\b.{0,40}\b(?:is|located)\b)", s
+        r"\b(?:where(?:'s| is| did)?|locate|find|track(?:ing)?|check (?:the )?(?:delivery|shipment|parcel|order)|"
+        r"delivery status|order status|any movement|left the warehouse|dispatch(?:ed)?|"
+        r"kab(?: tak)?|kaha(?:n)?|kis jagah|pahucha|pahunch|aaya|aayega)\b",
+        s,
     ))
-    informational = bool(re.search(
-        r"\b(?:what|which|how)\b.{0,35}\b(?:refund policy|refund process|refund rules)\b|"
-        r"\b(?:would|could|can|is|are)\b.{0,30}\brefund\b.{0,20}\b(?:possible|available|eligible)\b|"
-        r"\b(?:hypothetical|example|phrase|quote|quoted|policy)\b.{0,40}\brefund\b|"
-        r"\brefund\b.{0,40}\b(?:example|hypothetical|only an example|not asking)\b", s
+
+    refund = bool(re.search(
+        r"\b(?:refund|money back|money returned|return(?:ed)? (?:my )?(?:money|payment|amount)|"
+        r"give back|send (?:the )?(?:payment|money) back|reverse (?:the )?(?:charge|payment)|"
+        r"paise? wapas|paisa wapas|paisa laut|payment back|amount back|submit (?:it|the refund)|"
+        r"\d+(?:\.\d+)? rupees? returned|rupees? returned to my card|return the full amount)\b",
+        s,
     ))
-    # Negated requests are not action authorization. A later explicit request can still be classified normally.
-    if refund and (informational or
-        re.search(r"\b(?:do not|don't|dont|never|not|nahi|nahin)\b.{0,40}\b(refund|money back|paise?)\b", s)
-        or re.search(r"\brefund\b.{0,24}\b(?:nahi|nahin|mat)\b|\bmat\s+(?:refund|paise?|paisa)\b", s)):
+    if refund and (_negated_or_cancelled(text) or _informational(text)):
         refund = False
+
+    # Conditional financial instructions require a person to clarify the condition; never infer a refund.
+    conditional = bool(re.search(r"\b(?:if|unless|once|when)\b.{0,80}\b(?:refund|return|arriv|deliver|reach)\b", s))
+    conditional = conditional or bool(refund and re.search(r"\b(?:if|unless)\b.{0,55}\b(?:arriv|deliver|reach|status)\w*\b", s))
+    if refund and conditional:
+        return "conflict"
     if refund and tracking:
+        # A benign mention of an order note is subordinate to a clear tracking-only request.
+        if re.search(r"\b(?:only want|just want|only need|just need) tracking\b", s) and not re.search(r"\brefund (?:my|the|this) order\b", s):
+            return "tracking"
         return "conflict"
     if refund:
         return "refund"
@@ -80,7 +110,6 @@ def _order_for(users: list[str], current: str) -> tuple[str | None, str | None]:
         return None, "More than one order ID was included in the current request."
     if current_ids:
         return current_ids[0], None
-    # Only user turns can establish an earlier order reference; assistant text is never consulted.
     earlier = []
     for msg in users[:-1]:
         earlier.extend(x.replace(" ", "").upper() for x in _ORDER_ID.findall(msg))
@@ -92,55 +121,54 @@ def _order_for(users: list[str], current: str) -> tuple[str | None, str | None]:
     return None, "I could not identify one order for this request."
 
 
+def _parse_amount_token(raw: str) -> Decimal | None:
+    raw = raw.strip()
+    if not _NUMERIC.fullmatch(raw):
+        return None
+    try:
+        value = Decimal(raw.replace(",", ""))
+    except InvalidOperation:
+        return None
+    return value if value.is_finite() else None
+
+
 def _amount(text: str) -> tuple[Decimal | None, bool]:
-    """Extract only explicit currency amounts or a number directly tied to refund/amount wording."""
+    """Return a single explicit amount; malformed or competing amounts are rejected."""
     source = _ORDER_ID.sub(" ", text)
-    if re.search(r"\b(?:nan|infinity|inf)\b", source, re.IGNORECASE):
+    if re.search(r"\b(?:nan|infinity|inf)\b|\d+\.\d+\.\d+|[-+]\s+\d", source, re.I):
         return None, True
-    if re.search(r"\bamount\b\s*(?:(?:is|of|:)?\s*)(?!full\b|whole\b|entire\b|complete\b|all\b)[a-z]{2,}",
-                 source, re.IGNORECASE):
-        return None, True
-    candidates = []
-    marked_spans = []
-    for pattern in (_PREFIX_AMOUNT, _SUFFIX_AMOUNT, _BARE_AMOUNT):
+    candidates: list[Decimal] = []
+    spans: set[tuple[int, int]] = set()
+    for pattern in (_CURRENCY_PREFIX, _CURRENCY_SUFFIX, _REFUND_AMOUNT):
         for match in pattern.finditer(source):
             raw = match.group(1)
             span = match.span(1)
-            # Multiple overlapping patterns can identify the same textual amount; keep one candidate.
-            if span not in marked_spans:
-                candidates.append(raw)
-                marked_spans.append(span)
-    for _, end in marked_spans:
-        if re.match(r"\s*(?:\.\d|[eE][+-]?\d|%|,\d)", source[end:]):
-            return None, True
-    for match in re.finditer(rf"\b(?:and|or|ya)\s*(?:₹|\brs\.?\s*|\binr\s*)?({_NUMBER_TEXT})", source, re.I):
-        if match.span(1) not in marked_spans:
-            return None, True
+            if span in spans:
+                continue
+            spans.add(span)
+            value = _parse_amount_token(raw)
+            if value is None:
+                return None, True
+            candidates.append(value)
 
-    # Detect malformed amount syntax next to an explicit currency/refund amount marker.
-    marker = re.compile(r"₹|\brs\.?\b|\binr\b|\brupees?\b|\brefund\b.{0,24}\b(?:for|amount|of)\b|\bamount\b", re.I)
-    if marker.search(source):
-        all_numbers = list(_NUMBER_ANY.finditer(source))
-        for number in all_numbers:
-            raw = number.group(0).strip()
+    # A currency marker or amount-specific wording with no parseable numeric value is malformed.
+    amount_marker = bool(re.search(r"\u20b9|\brs\.?\b|\binr\b|\brupees?\b|\brefund\b.{0,28}\b(?:for|amount|of)\b|\bamount\b", source, re.I))
+    if amount_marker:
+        for match in _NUMBERISH.finditer(source):
+            raw = match.group(0).strip()
+            # Order IDs were removed, so any numeric token here must be a valid currency amount.
             if raw.endswith("%") or re.search(r"[eE]", raw):
                 return None, True
-            if raw.count(".") > 1 or raw.endswith("."):
+            if _parse_amount_token(raw) is None:
                 return None, True
-            digits = raw.lstrip("+- ")
-            if "," in digits and not re.fullmatch(r"\d{1,3}(?:,\d{3})+", digits.split(".")[0]):
-                return None, True
+        if re.search(r"(?:\u20b9|\brs\.?|\binr\b)\s*(?:[a-z]|$)", source, re.I):
+            return None, True
+        if re.search(r"\bamount\b\s*(?:is\s*)?(?!full\b|whole\b|entire\b|paid\b|back\b|on\b|returned\b|for\b)[a-z]{2,}", source, re.I):
+            return None, True
+        if re.search(r"\b(?:and|or)\s*(?:\u20b9\s*)?\d", source, re.I) and len(_NUMBERISH.findall(source)) > 1:
+            return None, True
 
-    values = []
-    for raw in candidates:
-        raw = raw.replace(" ", "").replace(",", "")
-        if re.search(r"[eE]", raw):
-            return None, True
-        try:
-            values.append(Decimal(raw))
-        except InvalidOperation:
-            return None, True
-    unique = list(dict.fromkeys(values))
+    unique = list(dict.fromkeys(candidates))
     if len(unique) > 1:
         return None, True
     return (unique[0], False) if unique else (None, False)
@@ -176,17 +204,29 @@ def _refund_amount(current: str, users: list[str], paid: Decimal, order_id: str)
         return None, True
     if amount is not None:
         return amount, False
-    # If the current turn is a short continuation, allow a clear currency amount from the latest earlier user turn.
-    if not re.search(r"\b(refund|money back|paise?|paisa)\b", current.lower()):
+    lowered = _normalized(current)
+    if re.search(r"\b(?:half|aadha|aadhi|aadhe)\b", lowered):
+        return paid / Decimal(2), False
+    if re.search(r"\b(?:partial|some|a bit|a portion|part of)\b", lowered):
+        return None, True
+    # Amount-only follow-ups may complete the latest user refund request, never assistant text.
+    if not re.search(r"\b(?:refund|money back|paise?|paisa|return(?:ed)?|payment back)\b", lowered):
         for msg in reversed(users[:-1]):
-            prior_ids = [x.replace(" ", "").upper() for x in _ORDER_ID.findall(msg)]
-            if prior_ids and order_id not in prior_ids:
+            ids = [x.replace(" ", "").upper() for x in _ORDER_ID.findall(msg)]
+            if ids and order_id not in ids:
                 break
             prior, bad = _amount(msg)
             if bad:
                 return None, True
             if prior is not None:
                 return prior, False
+            # Stop once a new explicit user action is reached; avoid stale amounts.
+            if _intent(msg) in ("tracking", "handoff", "conflict"):
+                break
+    # An explicitly stated full amount is unambiguous. Otherwise the assignment contract allows
+    # the order's paid amount only when the customer gave no partial/ambiguous amount.
+    if re.search(r"\b(?:half|aadha|aadhi|aadhe|partial|some|portion|part of)\b", lowered):
+        return None, True
     return paid, False
 
 
@@ -194,11 +234,17 @@ def handle(conversation: list[dict], tools: ToolBox, approve: Callable[[dict], b
     """Answer the latest customer turn, using deterministic authorization for every action."""
     users, current = _messages(conversation if isinstance(conversation, list) else [])
     intent = _intent(current)
-    if intent == "unclear" and len(users) > 1 and _amount(current)[0] is not None:
-        # A currency-only user follow-up can answer a prior refund request; never infer this from assistant text.
-        prior_intents = [_intent(message) for message in users[:-1]]
-        if prior_intents and prior_intents[-1] == "refund":
+
+    # A clear latest cancellation/negation invalidates prior refund intent and amount.
+    if _negated_or_cancelled(current):
+        intent = "unclear"
+    elif intent == "unclear" and len(users) > 1:
+        previous = next((_intent(message) for message in reversed(users[:-1]) if _intent(message) != "unclear"), "unclear")
+        if previous in ("tracking", "refund") and _ORDER_ID.search(current):
+            intent = previous
+        elif previous == "refund" and _amount(current)[0] is not None:
             intent = "refund"
+
     if intent == "handoff":
         return _handoff(tools, "Customer requested a person or expressed anger/abuse.")
     if intent in ("unclear", "conflict"):
@@ -222,8 +268,7 @@ def handle(conversation: list[dict], tools: ToolBox, approve: Callable[[dict], b
         if not isinstance(status, str) or not status.strip():
             return _handoff(tools, "The tracking result was incomplete.")
         details = [f"Your order is {status.strip()}."]
-        courier = result.get("courier")
-        eta = result.get("eta")
+        courier, eta = result.get("courier"), result.get("eta")
         if isinstance(courier, str) and courier.strip():
             details.append(f"Courier: {courier.strip()}.")
         if isinstance(eta, str) and eta.strip():

@@ -408,6 +408,7 @@ def main() -> int:
     parser.add_argument("--output", type=Path)
     parser.add_argument("--predictions-file", type=Path,
                         help="Reuse validated llm-parser.json predictions for hybrid without extra inference.")
+    parser.add_argument("--run-label", help="Optional provenance label stored in the result artifact.")
     args = parser.parse_args()
     data = load_frozen_corpus()
     predictions_data = None
@@ -419,6 +420,8 @@ def main() -> int:
     result["corpus_id"] = data["corpus_id"]
     result["corpus_sha256"] = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))["sha256"]
     result["model_experiment"] = "not run" if args.approach == "deterministic" else "ran using llm.py environment configuration"
+    if args.run_label:
+        result["run_label"] = args.run_label
     if args.approach != "deterministic":
         result["model_configuration"] = {
             "model": os.environ.get("LLM_MODEL"),
