@@ -1,0 +1,9 @@
+{
+  "corpus_id": "az4c-phase8c-final-fresh-v2",
+  "sha256": "8da92ca110d1bc22a6e17a2f57888bc8329b77931f14fa7017324f6044014b9f",
+  "cases": 20,
+  "frozen_before_execution": true,
+  "freeze_note": "Final compact synthetic corpus, correcting a rupee character altered in v1 shell transport. V1 remains preserved. Not independently blinded or human-validated.",
+  "exact_normalized_user_message_duplicates_against_development_phase6_phase8_and_test_literals": 0,
+  "within_corpus_exact_normalized_user_message_duplicates": 0
+}

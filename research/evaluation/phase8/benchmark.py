@@ -168,8 +168,10 @@ if __name__ == "__main__":
     parser.add_argument("--corpus", type=Path, default=CORPUS)
     parser.add_argument("--freeze", type=Path, default=FREEZE)
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--run-label", default="fresh Phase 8 synthetic evaluation; frozen before execution; not independently blinded")
     args = parser.parse_args()
     result = run(args.corpus, args.freeze)
+    result["run_label"] = args.run_label
     encoded = json.dumps(result, indent=2, ensure_ascii=False) + "\n"
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)

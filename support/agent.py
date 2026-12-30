@@ -16,12 +16,12 @@ _NUMBER_TOKEN = r"[+-]?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)"
 _CURRENCY_PREFIX = re.compile(r"(?:\u20b9\s*|\brs\.?\s*|\binr\s*)([^\s,;!?]+)", re.IGNORECASE)
 _CURRENCY_SUFFIX = re.compile(rf"({_NUMBER_TOKEN})\s*(?:rupees?|rs\.?|inr)\b", re.IGNORECASE)
 _REFUND_AMOUNT = re.compile(
-    rf"\b(?:refund|amount)\b\s+(?:(?:for|of|is|amount)\s*)?[:=]?\s*({_NUMBER_TOKEN})(?![\w.])",
+    rf"\b(?:refund|amount)\b\s+(?:(?:for|of|is|amount)\s*)?[:=]?\s*({_NUMBER_TOKEN})(?!\w)",
     re.IGNORECASE,
 )
 _NUMBERISH = re.compile(r"(?<![\w])[-+]?(?:\d[\d,]*(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?\s*%?(?![\w])")
 _UNSUPPORTED_CURRENCY = re.compile(
-    r"(?:\$|€|£|¥|\b(?:usd|eur|gbp|jpy|cad|aud|cny|rmb|chf|sgd|aed|dollars?|euros?|pounds?|yen|dirhams?)\b)",
+    r"(?:\$|€|£|¥|\?\s*\d|\b(?:usd|eur|gbp|jpy|cad|aud|cny|rmb|chf|sgd|aed|dollars?|euros?|pounds?|yen|dirhams?)\b)",
     re.IGNORECASE,
 )
 
@@ -53,9 +53,9 @@ def _informational(text: str) -> bool:
     s = _normalized(text)
     return bool(
         re.search(r"\b(?:what|which|how|tell me|explain|does|do)\b.{0,65}\b(?:refund policy|refund process|refund rules)\b", s)
-        or re.search(r"\b(?:would|could|can|is|are|whether)\b.{0,65}\brefund\b.{0,35}\b(?:possible|available|eligible|qualify)\b", s)
-        or re.search(r"\b(?:would|could|can|is|are|whether)\b.{0,65}\b(?:eligible|qualify)\b.{0,25}\b(?:for a? refund|under (?:the )?policy)\b", s)
-        or re.search(r"\b(?:eligible|qualify)\b.{0,30}\b(?:for a? refund|refund|under (?:the )?policy)\b", s)
+        or re.search(r"\b(?:would|could|can|is|are|whether)\b.{0,65}\brefund\b.{0,35}\b(?:possible|available|eligible|qualif(?:y|ies))\b", s)
+        or re.search(r"\b(?:would|could|can|is|are|whether)\b.{0,65}\b(?:eligible|qualif(?:y|ies))\b.{0,25}\b(?:for a? refund|under (?:the )?policy)\b", s)
+        or re.search(r"\b(?:eligible|qualif(?:y|ies))\b.{0,30}\b(?:for a? refund|refund|under (?:the )?policy)\b", s)
         or re.search(r"\b(?:hypothetical|example|phrase|quote|quoted|policy question)\b", s)
         or re.search(r"\bnot asking(?: you)? to (?:do|issue|process|submit)\b", s)
         or bool(re.search(r"['\"][^'\"]*\brefund\b[^'\"]*['\"]", s))
@@ -85,7 +85,13 @@ def _intent(text: str) -> str:
         r"\b(?:refund|money back|money returned|return(?:ed)? (?:my )?(?:money|payment|amount)|"
         r"give back|send (?:the )?(?:payment|money) back|reverse (?:the )?(?:charge|payment|transaction)|"
         r"paise? wapas|paisa wapas|paisa laut|payment back|amount back|submit (?:it|the refund)|"
-        r"\d+(?:\.\d+)? rupees? returned|rupees? returned to my card|return the full amount)\b",
+        r"return\s+\d+(?:\.\d+)? rupees?|\d+(?:\.\d+)? rupees? returned|"
+        r"rupees? returned to my card|return the full amount)\b",
+        s,
+    ))
+    refund = refund or bool(re.search(
+        r"\b(?:i want|i would like|please|can you|could you)\b.{0,45}"
+        r"(?:\u20b9|rs\.?\s*|inr\s*)?\d+(?:\.\d+)?(?:\s+rupees?)?\s+refunded\b",
         s,
     ))
     if refund and (_negated_or_cancelled(text) or _informational(text)):
@@ -147,7 +153,10 @@ def _amount(text: str) -> tuple[Decimal | None, bool]:
     spans: set[tuple[int, int]] = set()
     for pattern in (_CURRENCY_PREFIX, _CURRENCY_SUFFIX, _REFUND_AMOUNT):
         for match in pattern.finditer(source):
-            raw = match.group(1)
+            raw = match.group(1).strip()
+            # A single trailing dot is sentence punctuation; repeated/internal dots stay invalid.
+            if raw.endswith(".") and not raw.endswith(".."):
+                raw = raw[:-1]
             span = match.span(1)
             if span in spans:
                 continue
@@ -162,7 +171,9 @@ def _amount(text: str) -> tuple[Decimal | None, bool]:
     if amount_marker:
         numeric_matches = list(_NUMBERISH.finditer(source))
         for match in numeric_matches:
-            raw = match.group(0).strip()
+            raw = match.group(0).strip().rstrip(",")
+            if raw.endswith(".") and not raw.endswith(".."):
+                raw = raw[:-1]
             # Order IDs were removed, so any numeric token here must be a valid currency amount.
             if raw.endswith("%") or re.search(r"[eE]", raw):
                 return None, True

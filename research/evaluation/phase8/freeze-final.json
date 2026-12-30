@@ -1,0 +1,9 @@
+{
+  "corpus_id": "az4c-phase8c-final-fresh-v1",
+  "sha256": "20d9f6a9aaaebdb577624b57b5ab35be4aeb5bd9bd9aebdec5708eff8685cc6d",
+  "cases": 20,
+  "frozen_before_execution": true,
+  "freeze_note": "Compact synthetic corpus for final production refinement. Not independently blinded or human-validated.",
+  "exact_normalized_user_message_duplicates_against_development_phase6_phase8_and_test_literals": 0,
+  "within_corpus_exact_normalized_user_message_duplicates": 0
+}

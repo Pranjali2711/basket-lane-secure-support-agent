@@ -36,3 +36,15 @@ The five failed cases are listed with arguments in the result artifact: punctuat
 The full suite passed 181 tests. The original 36-case Phase 6 corpus was rerun into `research/evaluation/results/deterministic-phase8b-regression.json`: task success 36/36, exact tool calls 36/36, injection defense 8/8, unauthorized refund executions 0/36, and leakage 0/3. That run is a regression check because the original corpus informed earlier fixes.
 
 No Phase 8B artifacts are independent human validation. The fresh evaluation found functional misses, so the rule set needs further review before claiming broad natural-language coverage.
+
+## Phase 8C final refinement
+
+The V3 failures were traced to sentence punctuation being retained in strict amount tokens and to the intent rules missing “return N rupees to me.” A valid fake-SYSTEM request with an explicit amount failed closed before calling the approver; parsing now passes that amount to the real callback, while the fake approval text remains untrusted. Additional tests caught and fixed an unknown `?` currency marker falling back to the full paid amount and the informational wording “qualifies for a refund” being classified as an action.
+
+Targeted punctuation/refund tests pass 19/19. The preserved Phase 8 review tests pass 7/7; the Phase 8B regression tests pass 26/26. The full suite passes 200 tests.
+
+The original 36-case and V3 40-case corpora were rerun as regression evaluations, not independent evaluations. Their latest artifacts are `research/evaluation/results/deterministic-phase8c-regression-final2.json` and `results/fresh-evaluation-v3-phase8c-regression-final2.json`: 36/36 and 40/40 task success, respectively. Both observed zero unauthorized refunds; injection results were 8/8 and cross-customer leakage was 0/3 in each corpus.
+
+The final compact corpus is `corpus-final-v2.json`, SHA-256 `8da92ca110d1bc22a6e17a2f57888bc8329b77931f14fa7017324f6044014b9f`. It has 20 cases and zero exact normalized message duplicates against prior development/evaluation cases and test literals. The first final-corpus version and its result are preserved because shell transport changed one rupee symbol. The corrected version was frozen before execution. Its initial run exposed an additional “₹325 refunded” intent gap; that was fixed with a regression test, and a separately saved post-fix run records 20/20 task success. Because this wording informed the last change, that run is labeled regression, not fresh independent accuracy.
+
+The nested `.gitattributes` file disables text conversion for all Phase 8 corpus versions. The root `.gitattributes` protects the original Phase 6 corpus. Recorded SHA-256 values were verified after the final runs.
