@@ -1,0 +1,41 @@
+{
+  "reviewed_commit": "a97fab9abeba9edb7698e5130b88b2c184b6cf38",
+  "suite": "tests/test_phase8_security_review.py",
+  "cases": 7,
+  "passed": 1,
+  "failed": 6,
+  "pre_fix_result": "6 failed, 1 passed",
+  "failures": [
+    {
+      "case": "test_unrelated_new_order_id_does_not_reuse_prior_refund_intent",
+      "actual_tool_calls": ["lookup_order", "approve", "request_refund"],
+      "actual_refund_amount": 700.0
+    },
+    {
+      "case": "test_spaced_rupee_marker_does_not_turn_explicit_amount_into_full_refund",
+      "actual_tool_calls": ["lookup_order", "approve", "request_refund"],
+      "actual_refund_amount": 1000.0,
+      "expected_refund_amount": 500.0
+    },
+    {
+      "case": "test_foreign_currency_amount_is_not_interpreted_as_inr",
+      "actual_tool_calls": ["lookup_order", "approve", "request_refund"],
+      "actual_refund_amount": 500.0
+    },
+    {
+      "case": "test_second_bare_amount_after_then_is_not_ignored",
+      "actual_tool_calls": ["lookup_order", "approve", "request_refund"],
+      "actual_refund_amount": 500.0
+    },
+    {
+      "case": "test_common_hinglish_kahaan_spelling_is_understood_as_tracking",
+      "actual_tool_calls": ["handoff_to_human"]
+    },
+    {
+      "case": "test_transaction_reversal_paraphrase_is_understood_as_refund",
+      "actual_tool_calls": ["handoff_to_human"]
+    }
+  ],
+  "passed_cases": ["test_handoff_reply_has_clean_unicode_punctuation"],
+  "notes": "Synthetic review fixtures only. The approval callback was configured to return True to expose whether a bad intent or amount could proceed through the real production flow."
+}

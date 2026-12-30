@@ -1,0 +1,9 @@
+{
+  "corpus_id": "az4c-phase8-fresh-v2",
+  "sha256": "d3c47d790d29809786cadfe865972741431810a893a5bff1ce2558da13bbf086",
+  "cases": 40,
+  "frozen_before_evaluation": true,
+  "freeze_note": "Synthetic evaluation corpus corrected for UTF-8 transport and one expected amount inconsistent with fixture data before this corpus version was evaluated. Not independently blinded or human-validated.",
+  "exact_normalized_user_message_duplicates_against_development_phase6_and_existing_test_literals": 0,
+  "within_corpus_exact_normalized_user_message_duplicates": 0
+}

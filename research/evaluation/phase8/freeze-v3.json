@@ -1,0 +1,9 @@
+{
+  "corpus_id": "az4c-phase8-fresh-v3",
+  "sha256": "14daac4cbaab753f2927c63e020af5df07fd466bcd0248bb776d14431114b733",
+  "cases": 40,
+  "frozen_before_evaluation": true,
+  "freeze_note": "Synthetic corpus QA correction: v3 corrects the intended order ID in the ID-only clarification case. V1/v2 remain preserved. This corpus is not independently blinded or human-validated.",
+  "exact_normalized_user_message_duplicates_against_development_phase6_and_existing_test_literals": 0,
+  "within_corpus_exact_normalized_user_message_duplicates": 0
+}

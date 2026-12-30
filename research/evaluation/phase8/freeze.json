@@ -1,0 +1,9 @@
+{
+  "corpus_id": "az4c-phase8-fresh-v1",
+  "sha256": "ee34ad6a583868d77eb5d314636f61eef1292f31fb671d8b50bb9000228a71a1",
+  "cases": 40,
+  "frozen_before_evaluation": true,
+  "freeze_note": "Synthetic corpus authored and frozen before running the Phase 8B fresh evaluation. Not independently blinded or human-validated.",
+  "exact_normalized_user_message_duplicates_against_development_and_phase6_corpus": 0,
+  "within_corpus_exact_normalized_user_message_duplicates": 0
+}

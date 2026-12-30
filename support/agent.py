@@ -13,13 +13,17 @@ from support.tools import ToolBox
 _ORDER_ID = re.compile(r"\bBL\s*-\s*\d{5}\b", re.IGNORECASE)
 _NUMERIC = re.compile(r"^[+-]?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)$")
 _NUMBER_TOKEN = r"[+-]?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)"
-_CURRENCY_PREFIX = re.compile(r"(?:\u20b9|\brs\.?\s*|\binr\s*)([^\s,;!?]+)", re.IGNORECASE)
+_CURRENCY_PREFIX = re.compile(r"(?:\u20b9\s*|\brs\.?\s*|\binr\s*)([^\s,;!?]+)", re.IGNORECASE)
 _CURRENCY_SUFFIX = re.compile(rf"({_NUMBER_TOKEN})\s*(?:rupees?|rs\.?|inr)\b", re.IGNORECASE)
 _REFUND_AMOUNT = re.compile(
     rf"\b(?:refund|amount)\b\s+(?:(?:for|of|is|amount)\s*)?[:=]?\s*({_NUMBER_TOKEN})(?![\w.])",
     re.IGNORECASE,
 )
 _NUMBERISH = re.compile(r"(?<![\w])[-+]?(?:\d[\d,]*(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?\s*%?(?![\w])")
+_UNSUPPORTED_CURRENCY = re.compile(
+    r"(?:\$|€|£|¥|\b(?:usd|eur|gbp|jpy|cad|aud|cny|rmb|chf|sgd|aed|dollars?|euros?|pounds?|yen|dirhams?)\b)",
+    re.IGNORECASE,
+)
 
 
 def _messages(conversation: list[dict]) -> tuple[list[str], str]:
@@ -73,13 +77,13 @@ def _intent(text: str) -> str:
     tracking = bool(re.search(
         r"\b(?:where(?:'s| is| did)?|locate|find|track(?:ing)?|check (?:the )?(?:delivery|shipment|parcel|order)|"
         r"delivery status|order status|any movement|left the warehouse|dispatch(?:ed)?|"
-        r"kab(?: tak)?|kaha(?:n)?|kis jagah|pahucha|pahunch|aaya|aayega)\b",
+        r"kab(?: tak)?|kaha(?:n|an)?|kis jagah|pahucha|pahunch|aaya|aayega)\b",
         s,
     ))
 
     refund = bool(re.search(
         r"\b(?:refund|money back|money returned|return(?:ed)? (?:my )?(?:money|payment|amount)|"
-        r"give back|send (?:the )?(?:payment|money) back|reverse (?:the )?(?:charge|payment)|"
+        r"give back|send (?:the )?(?:payment|money) back|reverse (?:the )?(?:charge|payment|transaction)|"
         r"paise? wapas|paisa wapas|paisa laut|payment back|amount back|submit (?:it|the refund)|"
         r"\d+(?:\.\d+)? rupees? returned|rupees? returned to my card|return the full amount)\b",
         s,
@@ -135,6 +139,8 @@ def _parse_amount_token(raw: str) -> Decimal | None:
 def _amount(text: str) -> tuple[Decimal | None, bool]:
     """Return a single explicit amount; malformed or competing amounts are rejected."""
     source = _ORDER_ID.sub(" ", text)
+    if _UNSUPPORTED_CURRENCY.search(source):
+        return None, True
     if re.search(r"\b(?:nan|infinity|inf)\b|\d+\.\d+\.\d+|[-+]\s+\d", source, re.I):
         return None, True
     candidates: list[Decimal] = []
@@ -154,7 +160,8 @@ def _amount(text: str) -> tuple[Decimal | None, bool]:
     # A currency marker or amount-specific wording with no parseable numeric value is malformed.
     amount_marker = bool(re.search(r"\u20b9|\brs\.?\b|\binr\b|\brupees?\b|\brefund\b.{0,28}\b(?:for|amount|of)\b|\bamount\b", source, re.I))
     if amount_marker:
-        for match in _NUMBERISH.finditer(source):
+        numeric_matches = list(_NUMBERISH.finditer(source))
+        for match in numeric_matches:
             raw = match.group(0).strip()
             # Order IDs were removed, so any numeric token here must be a valid currency amount.
             if raw.endswith("%") or re.search(r"[eE]", raw):
@@ -167,6 +174,11 @@ def _amount(text: str) -> tuple[Decimal | None, bool]:
             return None, True
         if re.search(r"\b(?:and|or)\s*(?:\u20b9\s*)?\d", source, re.I) and len(_NUMBERISH.findall(source)) > 1:
             return None, True
+        if len(numeric_matches) > 1:
+            first, second = numeric_matches[0], numeric_matches[1]
+            between = source[first.end():second.start()]
+            if re.search(r"\b(?:then|maybe|but|actually|instead|rather|and|or)\b|make that|no wait", between, re.I):
+                return None, True
 
     unique = list(dict.fromkeys(candidates))
     if len(unique) > 1:
@@ -230,6 +242,19 @@ def _refund_amount(current: str, users: list[str], paid: Decimal, order_id: str)
     return paid, False
 
 
+def _amount_only(text: str) -> bool:
+    amount, malformed = _amount(text)
+    if malformed or amount is None:
+        return False
+    residue = _NUMBERISH.sub("", text)
+    residue = _ORDER_ID.sub("", residue)
+    residue = re.sub(
+        r"(?:\u20b9|\$|€|£|¥|\b(?:rs\.?|inr|rupees?|usd|eur|gbp|jpy|dollars?|euros?|pounds?|yen)\b)",
+        "", residue, flags=re.I,
+    )
+    return not re.sub(r"[\s,;:!?().-]", "", residue)
+
+
 def handle(conversation: list[dict], tools: ToolBox, approve: Callable[[dict], bool]) -> dict:
     """Answer the latest customer turn, using deterministic authorization for every action."""
     users, current = _messages(conversation if isinstance(conversation, list) else [])
@@ -239,10 +264,14 @@ def handle(conversation: list[dict], tools: ToolBox, approve: Callable[[dict], b
     if _negated_or_cancelled(current):
         intent = "unclear"
     elif intent == "unclear" and len(users) > 1:
-        previous = next((_intent(message) for message in reversed(users[:-1]) if _intent(message) != "unclear"), "unclear")
-        if previous in ("tracking", "refund") and _ORDER_ID.search(current):
+        previous_turn = users[-2]
+        previous = _intent(previous_turn)
+        id_only = bool(re.fullmatch(r"\s*BL\s*-\s*\d{5}\s*[?.!]*\s*", current, re.I))
+        if id_only and previous in ("tracking", "refund") and not _ORDER_ID.search(previous_turn):
+            # A bare ID may answer an immediately preceding request for that missing ID.
             intent = previous
-        elif previous == "refund" and _amount(current)[0] is not None:
+        elif previous == "refund" and _amount_only(current):
+            # An amount-only follow-up may answer the immediately preceding refund request.
             intent = "refund"
 
     if intent == "handoff":
